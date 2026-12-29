@@ -72,8 +72,8 @@ struct DocWork {
     dialog: Option<crate::dialogs::Dialog>,
     editing_state: Option<crate::dialogs::EditingState>,
     tool: Option<crate::tools::Tool>,
-    /// The toolbar tab shown, its contextual tab and the tab a sketch returns to (`None`: the
-    /// design was left without the preference, and comes back on MODEL as before).
+    /// The toolbar tab to restore, its contextual tab and the tab a sketch returns to.
+    /// Without kept work, a drawing sheet returns to Layout and other designs use the model default.
     tab: Option<(String, Option<String>, Option<String>)>,
 }
 
@@ -83,10 +83,12 @@ struct DocWork {
 fn take_work(app: &mut SolveApp) -> DocWork {
     let bom = app.bom.take();
     if !app.preferences.keep_work_on_tab_switch || app.applying.is_some() {
+        let tab = (crate::drawing_workspace::active(app) && crate::drawing_sheet_page::active_sheet(app).is_some())
+            .then(|| ("DRAWING LAYOUT".into(), None, None));
         crate::dialogs::cancel(app);
         app.tool = None;
         crate::drawing_workspace::close_panel(app);
-        return DocWork { bom, ..DocWork::default() };
+        return DocWork { bom, tab, ..DocWork::default() };
     }
     DocWork {
         bom,
@@ -3320,19 +3322,41 @@ mod tests {
         use crate::drawing_sheet_page::{active_sheet, select_sheet, set_zoom, zoom_percent};
         let ctx = egui::Context::default();
         let mut a = app();
+        assert!(!a.preferences.keep_work_on_tab_switch);
+        crate::workspace::enter(&mut a, "drawing").unwrap();
         let [_, second] = two_sheet_drawing(&mut a);
         select_sheet(&mut a, second);
         set_zoom(&mut a, &ctx, 1.5);
         new_design(&mut a);
+        assert_eq!(a.ui.tab, "MODEL");
+        crate::workspace::enter(&mut a, "drawing").unwrap();
         let [other, _] = two_sheet_drawing(&mut a);
         select_sheet(&mut a, other);
         set_zoom(&mut a, &ctx, 0.5);
         switch(&mut a, 0);
         assert_eq!(active_sheet(&a), Some(second), "the first tab is back on its second sheet");
+        assert_eq!(a.ui.tab, "DRAWING LAYOUT", "the drawing ribbon returns with the sheet");
         assert!((zoom_percent(&a, &ctx) - 150.0).abs() < 1.0, "at 150 %: {}", zoom_percent(&a, &ctx));
         switch(&mut a, 1);
         assert_eq!(active_sheet(&a), Some(other));
+        assert_eq!(a.ui.tab, "DRAWING LAYOUT");
         assert!((zoom_percent(&a, &ctx) - 50.0).abs() < 1.0, "at 50 %: {}", zoom_percent(&a, &ctx));
+        crate::workspace::enter(&mut a, "design").unwrap();
+        switch(&mut a, 0);
+        switch(&mut a, 1);
+        assert_eq!(a.ui.tab, "MODEL", "a design left in Model returns to Model");
+    }
+
+    #[test]
+    fn switching_back_to_a_drawing_keeps_its_ribbon_tab_when_work_is_kept() {
+        let mut a = app();
+        a.preferences.keep_work_on_tab_switch = true;
+        crate::workspace::enter(&mut a, "drawing").unwrap();
+        two_sheet_drawing(&mut a);
+        a.ui.tab = "DRAWING ANNOTATE".into();
+        new_design(&mut a);
+        switch(&mut a, 0);
+        assert_eq!(a.ui.tab, "DRAWING ANNOTATE");
     }
 
     /// K10 (#3890): `ui.documents` says which drawing each tab has open, and the entries follow
